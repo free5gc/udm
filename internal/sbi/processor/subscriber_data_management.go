@@ -72,6 +72,7 @@ func (p *Processor) GetAmDataProcedure(c *gin.Context, supi string, plmnID strin
 func (p *Processor) GetIdTranslationResultProcedure(c *gin.Context, gpsi string) {
 	ctx, pd, err := p.Context().GetTokenCtx(models.Nrf_NFMgmt_ServiceName_NUDR_DR, models.Nrf_NFMgmt_NFType_UDR)
 	if err != nil {
+		logger.SdmLog.Errorf("GetIdTranslationResultProcedure: failed to obtain nudr-dr token: %v", err)
 		if pd == nil {
 			pd = openapi.ProblemDetailsSystemFailure(err.Error())
 		}
