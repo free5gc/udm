@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udm/internal/logger"
 	"github.com/free5gc/udm/internal/sbi/consumer"
@@ -56,6 +57,8 @@ func NewServer(udm ServerUdm, tlsKeyLogPath string) (*Server, error) {
 		return nil, err
 	}
 	s.httpServer.ErrorLog = log.New(logger.SBILog.WriterLevel(logrus.ErrorLevel), "HTTP2: ", 0)
+
+	openapi.ConfigureOAuthServerTLS(s.httpServer)
 
 	return s, err
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	udm_context "github.com/free5gc/udm/internal/context"
 	"github.com/free5gc/udm/internal/logger"
@@ -23,6 +24,13 @@ func NewRouterAuthorizationCheck(serviceName models.Nrf_NFMgmt_ServiceName) *Rou
 }
 
 func (rac *RouterAuthorizationCheck) Check(c *gin.Context, udmContext udm_context.NFContext) {
+	if udmContext.OAuth2Enabled() {
+		if err := openapi.VerifyOAuthClientCertificate(c.Request.TLS); err != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+			c.Abort()
+			return
+		}
+	}
 	token := c.Request.Header.Get("Authorization")
 	err := udmContext.AuthorizationCheck(token, rac.serviceName)
 	if err != nil {
