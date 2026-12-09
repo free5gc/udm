@@ -39,6 +39,7 @@ func Init() {
 }
 
 type NFContext interface {
+	OAuth2Enabled() bool
 	AuthorizationCheck(token string, serviceName models.Nrf_NFMgmt_ServiceName) error
 }
 
@@ -595,4 +596,8 @@ func (context *UDMContext) AuthorizationCheck(token string, serviceName models.N
 		return err
 	}
 	return nil
+}
+
+func (c *UDMContext) OAuth2Enabled() bool {
+	return c.OAuth2Required
 }
