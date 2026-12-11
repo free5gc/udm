@@ -410,10 +410,11 @@ func (p *Processor) GetSmDataProcedure(
 		return
 	}
 
-	var modelSnassai models.Snssai
+	var querySmDataRequest Nudr_DataRepository.QuerySmDataRequest
 	if Snssai != "" {
-		if errUnmarshal := json.Unmarshal([]byte(Snssai), &modelSnassai); errUnmarshal != nil {
-			logger.ProcLog.Errorf("modelSnassai Unmarshal Error: %+v", errUnmarshal)
+		var singleNssai models.Snssai
+		if errUnmarshal := json.Unmarshal([]byte(Snssai), &singleNssai); errUnmarshal != nil {
+			logger.ProcLog.Errorf("singleNssai Unmarshal Error: %+v", errUnmarshal)
 			problemDetail := models.ProblemDetails{
 				Status: http.StatusBadRequest,
 				Detail: "The 'single-nssai' parameter is malformed.",
@@ -423,10 +424,9 @@ func (p *Processor) GetSmDataProcedure(
 			c.JSON(int(problemDetail.Status), problemDetail)
 			return
 		}
+		querySmDataRequest.SingleNssai = &singleNssai
 	}
 
-	var querySmDataRequest Nudr_DataRepository.QuerySmDataRequest
-	querySmDataRequest.SingleNssai = &modelSnassai
 	querySmDataRequest.UeId = &supi
 	querySmDataRequest.ServingPlmnId = &plmnID
 
