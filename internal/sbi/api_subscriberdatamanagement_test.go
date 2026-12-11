@@ -526,6 +526,65 @@ func TestHandleGetTraceDataRejectsMalformedPlmnID(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), "OPTIONAL_QUERY_PARAM_INCORRECT")
 }
 
+func TestHandleGetSmDataForwardsOptionalSingleNssai(t *testing.T) {
+	const supi = "imsi-222771234567891"
+	received := make(chan url.Values, 1)
+	udr := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.URL.Query()
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		if _, err := w.Write([]byte(`{"status":404,"cause":"DATA_NOT_FOUND"}`)); err != nil {
+			t.Errorf("write fake UDR response: %v", err)
+		}
+	}), &http2.Server{}))
+	t.Cleanup(udr.Close)
+
+	ctx := udm_context.GetSelf()
+	previousOAuth2Required := ctx.OAuth2Required
+	ctx.OAuth2Required = false
+	t.Cleanup(func() { ctx.OAuth2Required = previousOAuth2Required })
+	ctx.NewUdmUe(supi).UdrUri = udr.URL
+	t.Cleanup(func() { ctx.UdmUePool.Delete(supi) })
+
+	testApp := &traceDataTestApp{udmCtx: ctx}
+	var err error
+	testApp.consumer, err = consumer.NewConsumer(testApp)
+	require.NoError(t, err)
+	testApp.processor, err = processor.NewProcessor(testApp)
+	require.NoError(t, err)
+	server := &Server{ServerUdm: testApp}
+
+	for _, tt := range []struct {
+		name  string
+		nssai string
+	}{
+		{name: "omitted"},
+		{name: "provided", nssai: `{"sst":1,"sd":"010203"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			query := url.Values{"plmn-id": {`{"mcc":"222","mnc":"77"}`}}
+			if tt.nssai != "" {
+				query.Set("single-nssai", tt.nssai)
+			}
+			recorder, c := newSDMTestContext(t, http.MethodGet, "/sm-data?"+query.Encode(), "")
+			c.Params = gin.Params{{Key: "supi", Value: supi}}
+			server.HandleGetSmData(c)
+
+			require.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+			select {
+			case forwarded := <-received:
+				if tt.nssai == "" {
+					require.False(t, forwarded.Has("single-nssai"))
+				} else {
+					require.JSONEq(t, tt.nssai, forwarded.Get("single-nssai"))
+				}
+			default:
+				t.Fatal("UDR did not receive a request")
+			}
+		})
+	}
+}
+
 func TestDeserializationErrorsAreSanitized(t *testing.T) {
 	server := &Server{}
 	tests := []struct {
