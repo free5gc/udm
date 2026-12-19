@@ -119,6 +119,16 @@ func (p *Processor) RegistrationAmf3gppAccessProcedure(c *gin.Context,
 	}
 
 	p.Context().CreateAmf3gppRegContext(ueID, registerRequest)
+	// Restore the previous registration if the UDR write fails, so that a
+	// retry still compares against (and notifies) the old AMF.
+	udrUpdated := false
+	defer func() {
+		if !udrUpdated {
+			if newUe, ok := p.Context().UdmUeFindBySupi(ueID); ok {
+				newUe.Amf3GppAccessRegistration = oldAmf3GppAccessRegContext
+			}
+		}
+	}()
 
 	clientAPI, err := p.Consumer().CreateUDMClientToUDR(ueID)
 	if err != nil {
@@ -145,6 +155,7 @@ func (p *Processor) RegistrationAmf3gppAccessProcedure(c *gin.Context,
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
+	udrUpdated = true
 
 	// TS 23.502 4.2.2.2.2 14d: UDM initiate a Nudm_UECM_DeregistrationNotification to the old AMF
 	// corresponding to the same (e.g. 3GPP) access, if one exists
@@ -198,6 +209,16 @@ func (p *Processor) RegisterAmfNon3gppAccessProcedure(c *gin.Context,
 	}
 
 	p.Context().CreateAmfNon3gppRegContext(ueID, registerRequest)
+	// Restore the previous registration if the UDR write fails, so that a
+	// retry still compares against (and notifies) the old AMF.
+	udrUpdated := false
+	defer func() {
+		if !udrUpdated {
+			if newUe, ok := p.Context().UdmUeFindBySupi(ueID); ok {
+				newUe.AmfNon3GppAccessRegistration = oldAmfNon3GppAccessRegContext
+			}
+		}
+	}()
 
 	clientAPI, err := p.Consumer().CreateUDMClientToUDR(ueID)
 	if err != nil {
@@ -225,6 +246,7 @@ func (p *Processor) RegisterAmfNon3gppAccessProcedure(c *gin.Context,
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
+	udrUpdated = true
 
 	// TS 23.502 4.2.2.2.2 14d: UDM initiate a Nudm_UECM_DeregistrationNotification to the old AMF
 	// corresponding to the same (e.g. 3GPP) access, if one exists

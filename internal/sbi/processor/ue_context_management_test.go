@@ -85,6 +85,47 @@ func TestUpdateAmfAccessPreservesPurgeIntent(t *testing.T) {
 	}
 }
 
+func TestRegistrationAmfAccessKeepsOldAmfOnUdrFailure(t *testing.T) {
+	newGuami := &models.Guami{PlmnId: &models.PlmnIdNid{Mcc: "001", Mnc: "01"}, AmfId: "000002"}
+
+	for _, access := range []string{"amf-3gpp-access", "amf-non-3gpp-access"} {
+		t.Run(access, func(t *testing.T) {
+			p, ue, oldGuami := newAmfUpdateTestProcessor(t)
+			defer gock.Off()
+			openapi.InterceptInnerHttp2Client(t, false)
+
+			gock.New(ue.UdrUri).
+				Put("/nudr-dr/v2/subscription-data/" + ue.Supi + "/context-data/" + access).
+				Reply(http.StatusInternalServerError).
+				JSON(models.ProblemDetails{Status: http.StatusInternalServerError, Cause: "SYSTEM_FAILURE"})
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			if access == "amf-3gpp-access" {
+				p.RegistrationAmf3gppAccessProcedure(c, models.Udm_UECM_Amf3GppAccessRegistration{
+					Guami:            newGuami,
+					DeregCallbackUri: "http://127.0.0.18:8000/dereg",
+				}, ue.Supi)
+			} else {
+				p.RegisterAmfNon3gppAccessProcedure(c, models.Udm_UECM_AmfNon3GppAccessRegistration{
+					Guami:            newGuami,
+					DeregCallbackUri: "http://127.0.0.18:8000/dereg",
+				}, ue.Supi)
+			}
+			c.Writer.WriteHeaderNow()
+			require.Equal(t, http.StatusInternalServerError, recorder.Code, recorder.Body.String())
+			require.True(t, gock.IsDone(), "expected a PUT to UDR")
+
+			// The failed registration must not replace the old AMF locally.
+			if access == "amf-3gpp-access" {
+				require.Equal(t, oldGuami, ue.Amf3GppAccessRegistration.Guami)
+			} else {
+				require.Equal(t, oldGuami, ue.AmfNon3GppAccessRegistration.Guami)
+			}
+		})
+	}
+}
+
 func newAmfUpdateTestProcessor(t *testing.T) (*Processor, *udm_context.UdmUeContext, *models.Guami) {
 	t.Helper()
 
