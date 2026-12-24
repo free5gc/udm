@@ -3,6 +3,8 @@ package processor
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,19 +33,36 @@ const (
 
 // fakeAuthSubsUDR is a stateful UDR holding one authentication subscription per SUPI.
 //
-// It holds back each GET until `readers` GETs are in flight at the same time, or until
-// `wait` has passed. Requests that read the SQN without excluding each other are thus made
-// to read the same SQN. readTogether records whether that many GETs were ever in flight.
+// If readers > 1, it holds back each GET until `readers` GETs are in flight at the same time,
+// or until `wait` has passed. Requests that read the SQN without excluding each other are thus
+// made to read the same SQN. readTogether records whether that many GETs were ever in flight.
+//
+// PATCH honors a "test" on /sequenceNumber/sqn the way the UDR does: on mismatch nothing is
+// written and the answer is 200 with a PatchResult.
 type fakeAuthSubsUDR struct {
 	t       *testing.T
 	readers int
 	wait    time.Duration
+	// changeAfterRead, if set, is called after the n-th GET (counting from 1) has read the SQN.
+	// If it returns true, the SQN is incremented before the GET is answered, as if another UDM
+	// had written it in between.
+	changeAfterRead func(n int) bool
+	// rejectPatch makes PATCH answer with a PatchResult that is not about the SQN.
+	rejectPatch bool
 
 	mu           sync.Mutex
 	sqn          map[string]string // SUPI to SQN
 	inFlight     int
 	readTogether bool
 	allIn        chan struct{}
+	gets         int
+	patches      [][]fakePatchItem
+}
+
+type fakePatchItem struct {
+	Op    string          `json:"op"`
+	Path  string          `json:"path"`
+	Value json.RawMessage `json:"value"`
 }
 
 func newFakeAuthSubsUDR(t *testing.T, readers int, wait time.Duration, supis ...string) *fakeAuthSubsUDR {
@@ -52,6 +71,14 @@ func newFakeAuthSubsUDR(t *testing.T, readers int, wait time.Duration, supis ...
 		u.sqn[supi] = raceTestSqn
 	}
 	return u
+}
+
+// nextSqn returns sqn + 1 as 12 hex digits.
+func nextSqn(t *testing.T, sqn string) string {
+	t.Helper()
+	n, ok := new(big.Int).SetString(sqn, 16)
+	require.True(t, ok, sqn)
+	return fmt.Sprintf("%012x", n.Add(n, big.NewInt(1)))
 }
 
 func (u *fakeAuthSubsUDR) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,20 +102,27 @@ func (u *fakeAuthSubsUDR) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (u *fakeAuthSubsUDR) get(w http.ResponseWriter, supi string) {
 	u.mu.Lock()
 	sqn, ok := u.sqn[supi]
+	u.gets++
+	n := u.gets
 	u.inFlight++
-	if u.inFlight == u.readers && !u.readTogether {
+	if u.readers > 1 && u.inFlight == u.readers && !u.readTogether {
 		u.readTogether = true
 		close(u.allIn)
 	}
 	u.mu.Unlock()
 
-	select {
-	case <-u.allIn:
-	case <-time.After(u.wait):
+	if u.readers > 1 {
+		select {
+		case <-u.allIn:
+		case <-time.After(u.wait):
+		}
 	}
 
 	u.mu.Lock()
 	u.inFlight--
+	if ok && u.changeAfterRead != nil && u.changeAfterRead(n) {
+		u.sqn[supi] = nextSqn(u.t, u.sqn[supi])
+	}
 	u.mu.Unlock()
 
 	if !ok {
@@ -108,22 +142,55 @@ func (u *fakeAuthSubsUDR) get(w http.ResponseWriter, supi string) {
 	}
 }
 
-// patch applies the "replace /sequenceNumber" that GenerateAuthData sends.
 func (u *fakeAuthSubsUDR) patch(w http.ResponseWriter, r *http.Request, supi string) {
-	var items []struct {
-		Op    string                       `json:"op"`
-		Path  string                       `json:"path"`
-		Value models.Udr_DR_SequenceNumber `json:"value"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&items); err != nil || len(items) != 1 ||
-		items[0].Op != "replace" || items[0].Path != "/sequenceNumber" {
+	var items []fakePatchItem
+	if err := json.NewDecoder(r.Body).Decode(&items); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+
 	u.mu.Lock()
-	u.sqn[supi] = items[0].Value.Sqn
-	u.mu.Unlock()
+	defer u.mu.Unlock()
+	u.patches = append(u.patches, items)
+	if u.rejectPatch {
+		u.patchResult(w, "/sequenceNumber", "replacement rejected (failed operation index= 1)")
+		return
+	}
+	newSqn := u.sqn[supi]
+	for i, item := range items {
+		switch {
+		case item.Op == "test" && item.Path == "/sequenceNumber/sqn":
+			var tested string
+			if err := json.Unmarshal(item.Value, &tested); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if tested != newSqn {
+				u.patchResult(w, item.Path, fmt.Sprintf("test operation failed (failed operation index= %d)", i))
+				return
+			}
+		case item.Op == "replace" && item.Path == "/sequenceNumber":
+			var seq models.Udr_DR_SequenceNumber
+			if err := json.Unmarshal(item.Value, &seq); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			newSqn = seq.Sqn
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
+	u.sqn[supi] = newSqn
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (u *fakeAuthSubsUDR) patchResult(w http.ResponseWriter, path, reason string) {
+	w.Header().Set("Content-Type", "application/json")
+	err := json.NewEncoder(w).Encode(models.PatchResult{Report: []models.ReportItem{{Path: path, Reason: reason}}})
+	if err != nil {
+		u.t.Errorf("encode patch result: %v", err)
+	}
 }
 
 // sqnFromVector recovers the SQN that the UE would extract from the vector's AUTN.
@@ -141,54 +208,80 @@ func sqnFromVector(t *testing.T, av *models.Udm_UEAU_AuthenticationVector) strin
 	return hex.EncodeToString(sqn)
 }
 
-// generateAuthDataConcurrently sends one GenerateAuthData request per SUPI in supis, all at once,
-// and returns the SQN of each returned vector.
-func generateAuthDataConcurrently(t *testing.T, udr *fakeAuthSubsUDR, supis ...string) []string {
+// authCall is one GenerateAuthData request, handled by the UDM whose context is udm.
+type authCall struct {
+	supi string
+	udm  *udm_context.UDMContext
+	req  models.Udm_UEAU_AuthenticationInfoRequest
+}
+
+func newAuthCall(supi string, udm *udm_context.UDMContext) authCall {
+	return authCall{supi: supi, udm: udm, req: models.Udm_UEAU_AuthenticationInfoRequest{ServingNetworkName: "internet"}}
+}
+
+// generateAuthData sends all calls at once and returns their responses.
+func generateAuthData(t *testing.T, udr *fakeAuthSubsUDR, calls ...authCall) []*httptest.ResponseRecorder {
 	t.Helper()
 	server := httptest.NewServer(h2c.NewHandler(udr, &http2.Server{}))
 	defer server.Close()
 
-	mockApp := mockapp.NewMockApp(gomock.NewController(t))
-	testConsumer, err := consumer.NewConsumer(mockApp)
-	require.NoError(t, err)
-	testProcessor, err := NewProcessor(mockApp)
-	require.NoError(t, err)
-	mockApp.EXPECT().Consumer().Return(testConsumer).AnyTimes()
-	mockApp.EXPECT().Context().Return(&udm_context.UDMContext{NfId: "1"}).AnyTimes()
-
-	for _, supi := range supis {
+	for _, call := range calls {
 		ue := new(udm_context.UdmUeContext)
 		ue.Init()
-		ue.Supi = supi
+		ue.Supi = call.supi
 		ue.UdrUri = server.URL
-		udm_context.GetSelf().UdmUePool.Store(supi, ue)
-		defer udm_context.GetSelf().UdmUePool.Delete(supi)
+		udm_context.GetSelf().UdmUePool.Store(call.supi, ue)
+		defer udm_context.GetSelf().UdmUePool.Delete(call.supi)
 	}
 
-	recorders := make([]*httptest.ResponseRecorder, len(supis))
+	recorders := make([]*httptest.ResponseRecorder, len(calls))
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	for i, supi := range supis {
+	for i, call := range calls {
+		mockApp := mockapp.NewMockApp(gomock.NewController(t))
+		testConsumer, err := consumer.NewConsumer(mockApp)
+		require.NoError(t, err)
+		testProcessor, err := NewProcessor(mockApp)
+		require.NoError(t, err)
+		mockApp.EXPECT().Consumer().Return(testConsumer).AnyTimes()
+		mockApp.EXPECT().Context().Return(call.udm).AnyTimes()
+
 		recorders[i] = httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorders[i])
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			testProcessor.GenerateAuthDataProcedure(c,
-				models.Udm_UEAU_AuthenticationInfoRequest{ServingNetworkName: "internet"}, supi)
+			testProcessor.GenerateAuthDataProcedure(c, call.req, call.supi)
 		}()
 	}
 	close(start)
 	wg.Wait()
+	return recorders
+}
 
+// vectorSqn checks that rec holds an authentication vector and returns its SQN.
+func vectorSqn(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var res models.Udm_UEAU_AuthenticationInfoResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+	require.NotNil(t, res.AuthenticationVector)
+	return sqnFromVector(t, res.AuthenticationVector)
+}
+
+// generateAuthDataConcurrently sends one request per SUPI in supis, all at once and all to the
+// same UDM, and returns the SQN of each returned vector.
+func generateAuthDataConcurrently(t *testing.T, udr *fakeAuthSubsUDR, supis ...string) []string {
+	t.Helper()
+	udm := &udm_context.UDMContext{NfId: "1"}
+	calls := make([]authCall, 0, len(supis))
+	for _, supi := range supis {
+		calls = append(calls, newAuthCall(supi, udm))
+	}
 	sqns := make([]string, 0, len(supis))
-	for _, rec := range recorders {
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var res models.Udm_UEAU_AuthenticationInfoResult
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
-		require.NotNil(t, res.AuthenticationVector)
-		sqns = append(sqns, sqnFromVector(t, res.AuthenticationVector))
+	for _, rec := range generateAuthData(t, udr, calls...) {
+		sqns = append(sqns, vectorSqn(t, rec))
 	}
 	return sqns
 }
