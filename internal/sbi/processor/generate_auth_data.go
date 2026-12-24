@@ -153,6 +153,12 @@ func (p *Processor) GenerateAuthDataProcedure(
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
+	// Hold the lock from reading the SQN until the incremented SQN is written back, so that
+	// concurrent requests for the same SUPI neither lose an increment nor share an SQN.
+	// This only covers requests handled by this UDM instance.
+	unlock := p.Context().LockAuthSqn(supi)
+	defer unlock()
+
 	var queryAuthSubsDataRequest Nudr_DataRepository.QueryAuthSubsDataRequest
 	queryAuthSubsDataRequest.UeId = &supi
 

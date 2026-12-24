@@ -63,6 +63,10 @@ type UDMContext struct {
 	SuciProfiles                   []suci.SuciProfile
 	EeSubscriptionIDGenerator      *idgenerator.IDGenerator
 	OAuth2Required                 bool
+	// authSqnLocks serializes the read-increment-write of each SUPI's SQN in this UDM
+	// (free5gc/free5gc#1463). It is kept apart from UdmUePool because NewUdmUe replaces
+	// an existing UdmUeContext, so two requests could otherwise hold different locks.
+	authSqnLocks sync.Map // map[supi]*sync.Mutex
 }
 
 type UdmUeContext struct {
@@ -304,6 +308,15 @@ func (context *UDMContext) NewUdmUe(supi string) *UdmUeContext {
 	ue.Supi = supi
 	context.UdmUePool.Store(supi, ue)
 	return ue
+}
+
+// LockAuthSqn locks the SQN of supi until the returned function is called.
+// Every caller for the same SUPI gets the same mutex, because LoadOrStore keeps the first one stored.
+func (context *UDMContext) LockAuthSqn(supi string) (unlock func()) {
+	value, _ := context.authSqnLocks.LoadOrStore(supi, new(sync.Mutex))
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (context *UDMContext) UdmUeFindBySupi(supi string) (*UdmUeContext, bool) {
