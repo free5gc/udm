@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"context"
 	cryptoRand "crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -153,6 +154,12 @@ func (p *Processor) GenerateAuthDataProcedure(
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
+	// Hold the lock from reading the SQN until the incremented SQN is written back, so that
+	// concurrent requests for the same SUPI neither lose an increment nor share an SQN.
+	// This only covers requests handled by this UDM instance.
+	unlock := p.Context().LockAuthSqn(supi)
+	defer unlock()
+
 	var queryAuthSubsDataRequest Nudr_DataRepository.QueryAuthSubsDataRequest
 	queryAuthSubsDataRequest.UeId = &supi
 
@@ -402,8 +409,15 @@ func (p *Processor) GenerateAuthDataProcedure(
 		}
 	}
 
-	// increment sqn
-	bigSQN := big.NewInt(0)
+	// increment sqn and write it back; sqnStr becomes the SQN read by the successful attempt
+	sqnStr, problemDetails := p.updateSqn(ctx, client, supi, authSubscription.SequenceNumber.Sqn, sqnStr,
+		authInfoRequest.ResynchronizationInfo != nil)
+	if problemDetails != nil {
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.JSON(int(problemDetails.Status), problemDetails)
+		return
+	}
+
 	sqn, err = hex.DecodeString(sqnStr)
 	if err != nil {
 		problemDetails := &models.ProblemDetails{
@@ -413,43 +427,6 @@ func (p *Processor) GenerateAuthDataProcedure(
 		}
 
 		logger.UeauLog.Errorln("err:", err)
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
-		c.JSON(int(problemDetails.Status), problemDetails)
-		return
-	}
-
-	bigSQN.SetString(sqnStr, 16)
-
-	bigInc := big.NewInt(1)
-	bigSQN = bigInc.Add(bigSQN, bigInc)
-
-	SQNheStr := fmt.Sprintf("%x", bigSQN)
-	SQNheStr = p.strictHex(SQNheStr, 12)
-	patchItemArray := []models.PatchItem{
-		{
-			Op:   models.PatchOperation_REPLACE,
-			Path: "/sequenceNumber",
-			Value: models.Udr_DR_SequenceNumber{
-				Sqn: SQNheStr,
-			},
-		},
-	}
-
-	logger.ProcLog.Infoln("ModifyAuthenticationSubscriptionRequest: ", patchItemArray)
-
-	var modifyAuthenticationSubscriptionRequest Nudr_DataRepository.ModifyAuthenticationSubscriptionRequest
-	modifyAuthenticationSubscriptionRequest.UeId = &supi
-	modifyAuthenticationSubscriptionRequest.RequestBody = patchItemArray
-	_, err = client.AuthenticationSubscriptionDocumentApi.ModifyAuthenticationSubscription(
-		ctx, &modifyAuthenticationSubscriptionRequest)
-	if err != nil {
-		problemDetails := &models.ProblemDetails{
-			Status: http.StatusForbidden,
-			Cause:  "modification is rejected ",
-			Detail: err.Error(),
-		}
-
-		logger.UeauLog.Errorln("update sqn error:", err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
@@ -534,4 +511,153 @@ func (p *Processor) GenerateAuthDataProcedure(
 	response.AuthenticationVector = &av
 	response.Supi = supi
 	c.JSON(http.StatusOK, response)
+}
+
+// sqnUpdateAttempts is how many times the SQN is read, incremented and conditionally written
+// before GenerateAuthData gives up (free5gc/free5gc#1463).
+const sqnUpdateAttempts = 3
+
+type sqnUpdateResult int
+
+const (
+	sqnUpdated sqnUpdateResult = iota
+	sqnConflict
+	sqnUpdateFailed
+)
+
+// incrementSqn returns sqnStr + 1 as 12 hex digits.
+func (p *Processor) incrementSqn(sqnStr string) string {
+	bigSQN := big.NewInt(0)
+	bigSQN.SetString(sqnStr, 16)
+
+	bigInc := big.NewInt(1)
+	bigSQN = bigInc.Add(bigSQN, bigInc)
+
+	SQNheStr := fmt.Sprintf("%x", bigSQN)
+	return p.strictHex(SQNheStr, 12)
+}
+
+// sqnPatch writes newSqn only if the UDR still stores storedSqn. storedSqn must be the string
+// exactly as read from the UDR, or the test never matches a differently formatted value.
+func sqnPatch(storedSqn, newSqn string) []models.PatchItem {
+	return []models.PatchItem{
+		{
+			Op:    models.PatchOperation_TEST,
+			Path:  "/sequenceNumber/sqn",
+			Value: storedSqn,
+		},
+		{
+			Op:   models.PatchOperation_REPLACE,
+			Path: "/sequenceNumber",
+			Value: models.Udr_DR_SequenceNumber{
+				Sqn: newSqn,
+			},
+		},
+	}
+}
+
+// modifySqn conditionally replaces storedSqn with newSqn in the UDR.
+// The UDR answers a failed test with 200 and a PatchResult rather than an error.
+func (p *Processor) modifySqn(
+	ctx context.Context, client *Nudr_DataRepository.APIClient, supi, storedSqn, newSqn string,
+) (sqnUpdateResult, error) {
+	patchItemArray := sqnPatch(storedSqn, newSqn)
+	logger.ProcLog.Infoln("ModifyAuthenticationSubscriptionRequest: ", patchItemArray)
+
+	var modifyAuthenticationSubscriptionRequest Nudr_DataRepository.ModifyAuthenticationSubscriptionRequest
+	modifyAuthenticationSubscriptionRequest.UeId = &supi
+	modifyAuthenticationSubscriptionRequest.RequestBody = patchItemArray
+	rsp, err := client.AuthenticationSubscriptionDocumentApi.ModifyAuthenticationSubscription(
+		ctx, &modifyAuthenticationSubscriptionRequest)
+	if err != nil {
+		return sqnUpdateFailed, err
+	}
+	if rsp == nil || rsp.PatchResult == nil {
+		return sqnUpdated, nil
+	}
+	for _, item := range rsp.PatchResult.Report {
+		if item.Path == "/sequenceNumber/sqn" {
+			return sqnConflict, nil
+		}
+	}
+	return sqnUpdateFailed, fmt.Errorf("UDR did not apply the patch: %+v", rsp.PatchResult.Report)
+}
+
+// queryStoredSqn reads the SQN again after a conflict. It returns the stored string as is,
+// and the SQN in the 12-digit form used for the vector.
+func (p *Processor) queryStoredSqn(
+	ctx context.Context, client *Nudr_DataRepository.APIClient, supi string,
+) (storedSqn, sqnStr string, problemDetails *models.ProblemDetails) {
+	var queryAuthSubsDataRequest Nudr_DataRepository.QueryAuthSubsDataRequest
+	queryAuthSubsDataRequest.UeId = &supi
+	authSubs, err := client.AuthenticationDataDocumentApi.QueryAuthSubsData(ctx, &queryAuthSubsDataRequest)
+	if err != nil {
+		logger.ProcLog.Errorf("Error on QueryAuthSubsData: %+v", err)
+		return "", "", openapi.ProblemDetailsSystemFailure(err.Error())
+	}
+	if authSubs == nil || authSubs.Udr_DR_AuthenticationSubscription == nil {
+		return "", "", openapi.ProblemDetailsSystemFailure("UDR returned an empty authentication subscription")
+	}
+	if authSubs.Udr_DR_AuthenticationSubscription.SequenceNumber == nil {
+		logger.UeauLog.Errorln("Nil SequenceNumber")
+		return "", "", &models.ProblemDetails{
+			Status: http.StatusForbidden,
+			Cause:  authenticationRejected,
+			Detail: "SequenceNumber is missing",
+		}
+	}
+	storedSqn = authSubs.Udr_DR_AuthenticationSubscription.SequenceNumber.Sqn
+	sqnStr = p.strictHex(storedSqn, 12)
+	if _, err = hex.DecodeString(sqnStr); err != nil {
+		logger.UeauLog.Errorln("err:", err)
+		return "", "", &models.ProblemDetails{
+			Status: http.StatusForbidden,
+			Cause:  authenticationRejected,
+			Detail: err.Error(),
+		}
+	}
+	return storedSqn, sqnStr, nil
+}
+
+// updateSqn writes sqnStr + 1 to the UDR on condition that it still stores storedSqn, and returns
+// the SQN to put in the vector: sqnStr, or the SQN read again by the attempt that succeeded.
+// If another UDM changed the SQN in between, a normal request starts over by reading it again,
+// sqnUpdateAttempts times in all. A re-synchronization is not retried: its SQN comes from the
+// AUTS, so another attempt would produce the same SQN. Both cases end in 503, not 403, so that
+// the AUSF does not take them for a rejected authentication.
+func (p *Processor) updateSqn(
+	ctx context.Context, client *Nudr_DataRepository.APIClient, supi, storedSqn, sqnStr string, resync bool,
+) (string, *models.ProblemDetails) {
+	for attempt := 1; ; attempt++ {
+		result, err := p.modifySqn(ctx, client, supi, storedSqn, p.incrementSqn(sqnStr))
+		switch result {
+		case sqnUpdated:
+			return sqnStr, nil
+		case sqnUpdateFailed:
+			logger.UeauLog.Errorln("update sqn error:", err)
+			return "", &models.ProblemDetails{
+				Status: http.StatusForbidden,
+				Cause:  "modification is rejected ",
+				Detail: err.Error(),
+			}
+		}
+
+		logger.UeauLog.Warnf("SQN of %s changed during attempt %d/%d", supi, attempt, sqnUpdateAttempts)
+		if resync || attempt == sqnUpdateAttempts {
+			detail := fmt.Sprintf("SQN was changed concurrently in %d attempts", attempt)
+			if resync {
+				detail = "SQN was changed concurrently during re-synchronization"
+			}
+			return "", &models.ProblemDetails{
+				Title:  "SQN update conflict",
+				Status: http.StatusServiceUnavailable,
+				Detail: detail,
+			}
+		}
+
+		var problemDetails *models.ProblemDetails
+		if storedSqn, sqnStr, problemDetails = p.queryStoredSqn(ctx, client, supi); problemDetails != nil {
+			return "", problemDetails
+		}
+	}
 }
