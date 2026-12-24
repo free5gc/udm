@@ -149,9 +149,8 @@ func (context *UDMContext) ManageSmData(
 	Dnns []models.Udm_SDM_DnnConfiguration, allDnns []map[string]models.Udm_SDM_DnnConfiguration,
 ) {
 	smDataMap := make(map[string]models.Udm_SDM_SessionManagementSubscriptionData)
-	sNssaiList := make([]string, len(smDatafromUDR))
 	// to obtain all DNN configurations identified by "dnn" for all network slices where such DNN is available
-	AllDnnConfigsbyDnn := make([]models.Udm_SDM_DnnConfiguration, len(sNssaiList))
+	AllDnnConfigsbyDnn := make([]models.Udm_SDM_DnnConfiguration, 0, len(smDatafromUDR))
 	// to obtain all DNN configurations for all network slice(s)
 	AllDnns := make([]map[string]models.Udm_SDM_DnnConfiguration, len(smDatafromUDR))
 	var snssaikey string // Required snssai to obtain all DNN configurations
@@ -163,7 +162,6 @@ func (context *UDMContext) ManageSmData(
 		}
 		singleNssaiStr := string(singleNssaiJSON)
 		smDataMap[singleNssaiStr] = smSubscriptionData
-		// sNssaiList = append(sNssaiList, singleNssaiStr)
 		AllDnns[idx] = smSubscriptionData.DnnConfigurations
 		if strings.Contains(singleNssaiStr, snssaiFromReq) {
 			snssaikey = singleNssaiStr
