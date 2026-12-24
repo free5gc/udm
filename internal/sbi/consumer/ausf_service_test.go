@@ -15,6 +15,7 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/openapi/testutil"
 	udm_context "github.com/free5gc/udm/internal/context"
 )
 
@@ -47,6 +48,12 @@ func TestSendUEAuthenticationDeregister(t *testing.T) {
 			var info models.Ausf_UEAU_DeregistrationInfo
 			calls := 0
 			var server *httptest.Server
+			scheme := models.UriScheme_HTTPS
+			fqdn := "localhost"
+			if tt.disabled {
+				scheme = models.UriScheme_HTTP
+				fqdn = ""
+			}
 
 			// Simulate NRF token issuance, NF discovery, and AUSF deregistration
 			// over a shared HTTP/2 test server.
@@ -99,7 +106,8 @@ func TestSendUEAuthenticationDeregister(t *testing.T) {
 							NfServices: []models.Nrf_NFDisc_NFService{{
 								ServiceName:     models.Nrf_NFMgmt_ServiceName_NAUSF_AUTH,
 								NfServiceStatus: models.Nrf_NFMgmt_NFServiceStatus_REGISTERED,
-								Scheme:          models.UriScheme_HTTP,
+								Scheme:          scheme,
+								Fqdn:            fqdn,
 								IpEndPoints: []models.Nrf_NFMgmt_IpEndPoint{{
 									Ipv4Address: addr.IP.String(),
 									Transport:   models.Nrf_NFMgmt_TransportProtocol_TCP,
@@ -137,7 +145,11 @@ func TestSendUEAuthenticationDeregister(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			server = httptest.NewServer(h2c.NewHandler(handler, &http2.Server{}))
+			if tt.disabled {
+				server = httptest.NewServer(h2c.NewHandler(handler, &http2.Server{}))
+			} else {
+				server = testutil.NewTLS(t).Server(t, handler)
+			}
 			t.Cleanup(server.Close)
 			c := newTestConsumer(t, &udm_context.UDMContext{
 				NfId: udmID, NrfUri: server.URL, NrfNfInstanceID: nrfID, OAuth2Required: !tt.disabled,

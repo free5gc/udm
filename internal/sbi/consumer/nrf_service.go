@@ -219,6 +219,11 @@ func (s *nnrfService) processRegisterResponse(
 
 	// Apply the OAuth setting.
 	if applyOAuth2 {
+		if oauth2 {
+			if err := openapi.ValidateOAuthTLS(string(udmContext.UriScheme), udmContext.NrfUri); err != nil {
+				return err
+			}
+		}
 		// Leave the heartbeat timer unchanged
 		// if applying the OAuth setting fails.
 		if err := udmContext.SetOAuth2Required(oauth2); err != nil {

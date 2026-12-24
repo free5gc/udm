@@ -19,6 +19,7 @@ import (
 
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/openapi/testutil"
 	"github.com/free5gc/openapi/udm/SDM"
 	udm_context "github.com/free5gc/udm/internal/context"
 	"github.com/free5gc/udm/internal/sbi/consumer"
@@ -197,7 +198,7 @@ func TestNotifyIgnoresCachedOAuthToken(t *testing.T) {
 			var tokenRequests, controls, notifications atomic.Int32
 			var tokenEndpointAvailable atomic.Bool
 			tokenEndpointAvailable.Store(true)
-			server := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := testutil.NewTLS(t).Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/oauth2/token":
 					tokenRequests.Add(1)
@@ -222,7 +223,7 @@ func TestNotifyIgnoresCachedOAuthToken(t *testing.T) {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
 				}
-			}), &http2.Server{}))
+			}))
 			defer server.Close()
 			// Unique IDs isolate this test from the process-wide OAuth token cache.
 			targetID := uuid.NewString()
