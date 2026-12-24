@@ -116,36 +116,58 @@ func (p *Processor) CreateEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 // TODO: complete this procedure based on TS 29503 5.5
 func (p *Processor) DeleteEeSubscriptionProcedure(c *gin.Context, ueIdentity string, subscriptionID string) {
 	udmSelf := p.Context()
+	deleted := false
 
 	switch {
 	case strings.HasPrefix(ueIdentity, "msisdn-"):
 		fallthrough
 	case strings.HasPrefix(ueIdentity, "extid-"):
 		if ue, ok := udmSelf.UdmUeFindByGpsi(ueIdentity); ok {
-			delete(ue.EeSubscriptions, subscriptionID)
+			if _, ok := ue.EeSubscriptions[subscriptionID]; ok {
+				delete(ue.EeSubscriptions, subscriptionID)
+				deleted = true
+			}
 		}
 	case strings.HasPrefix(ueIdentity, "extgroupid-"):
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
 			if ue.ExternalGroupID == ueIdentity {
-				delete(ue.EeSubscriptions, subscriptionID)
+				if _, ok := ue.EeSubscriptions[subscriptionID]; ok {
+					delete(ue.EeSubscriptions, subscriptionID)
+					deleted = true
+				}
 			}
 			return true
 		})
 	case ueIdentity == "anyUE":
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
-			delete(ue.EeSubscriptions, subscriptionID)
+			if _, ok := ue.EeSubscriptions[subscriptionID]; ok {
+				delete(ue.EeSubscriptions, subscriptionID)
+				deleted = true
+			}
 			return true
 		})
 	}
+
+	// TS 29.503 5.5.2.3.2: only report success and release the subscription ID
+	// when a stored subscription was actually removed for the named UE.
+	if !deleted {
+		problemDetails := &models.ProblemDetails{
+			Status: http.StatusNotFound,
+			Cause:  "SUBSCRIPTION_NOT_FOUND",
+		}
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.JSON(int(problemDetails.Status), problemDetails)
+		return
+	}
+
 	if id, err := strconv.ParseInt(subscriptionID, 10, 64); err != nil {
 		logger.EeLog.Warnf("subscriptionID covert type error: %+v", err)
 	} else {
 		udmSelf.EeSubscriptionIDGenerator.FreeID(id)
 	}
 
-	// only return 204 no content
 	c.Status(http.StatusNoContent)
 }
 
