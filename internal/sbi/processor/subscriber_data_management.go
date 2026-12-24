@@ -382,6 +382,18 @@ func (p *Processor) GetSharedDataProcedure(c *gin.Context, sharedDataIds []strin
 
 	p.Context().SharedSubsDataMap = udm_context.MappingSharedData(sharedDataResp.Udm_SDM_SharedData)
 	sharedData := udm_context.ObtainRequiredSharedData(sharedDataIds, sharedDataResp.Udm_SDM_SharedData)
+	if len(sharedData) != len(sharedDataIds) {
+		problemDetails := models.ProblemDetails{
+			Status: http.StatusNotFound,
+			Cause:  "DATA_NOT_FOUND",
+			Detail: "One or more requested shared data IDs were not found",
+		}
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(http.StatusNotFound, problemDetails)
+		return
+	}
+
 	c.JSON(http.StatusOK, sharedData)
 }
 
