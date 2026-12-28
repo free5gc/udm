@@ -144,6 +144,20 @@ func TestDeregistrationNotifyWithoutOAuth(t *testing.T) {
 	}
 }
 
+func TestDeregistrationNotifyTransportError(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close() // Refuse connections before the callback can return an HTTP response.
+
+	p := newNotifyTestProcessor(t, &udm_context.UDMContext{})
+	pd := p.SendOnDeregistrationNotification(server.URL+"/deregistration", models.Udm_UECM_DeregistrationData{
+		AccessType:  models.AccessType_3_GPP_ACCESS,
+		DeregReason: models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION,
+	})
+	require.NotNil(t, pd)
+	require.Equal(t, "SYSTEM_FAILURE", pd.Cause)
+	require.EqualValues(t, http.StatusInternalServerError, pd.Status)
+}
+
 func TestNotifyHTTPErrorHandling(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
