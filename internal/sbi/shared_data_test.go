@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
@@ -26,10 +27,69 @@ func TestGetSharedDataProcedure(t *testing.T) {
 
 	tests := []struct {
 		name      string
+		query     string
 		requested []string
 		records   []models.Udm_SDM_SharedData
 		wantCode  int
 	}{
+		{
+			name:      "HandlerSingleID",
+			query:     "shared-data-ids=" + alpha,
+			requested: []string{alpha},
+			records: []models.Udm_SDM_SharedData{
+				{SharedDataId: alpha},
+			},
+			wantCode: http.StatusOK,
+		},
+		{
+			name:      "HandlerCommaSeparated",
+			query:     "shared-data-ids=" + alpha + "," + extra,
+			requested: []string{alpha, extra},
+			records: []models.Udm_SDM_SharedData{
+				{SharedDataId: extra},
+				{SharedDataId: alpha},
+			},
+			wantCode: http.StatusOK,
+		},
+		{
+			name:      "HandlerRepeatedParameters",
+			query:     "shared-data-ids=" + alpha + "&shared-data-ids=" + extra,
+			requested: []string{alpha, extra},
+			records: []models.Udm_SDM_SharedData{
+				{SharedDataId: extra},
+				{SharedDataId: alpha},
+			},
+			wantCode: http.StatusOK,
+		},
+		{
+			name:      "HandlerMixedParameters",
+			query:     "shared-data-ids=" + alpha + "," + extra + "&shared-data-ids=00101-beta",
+			requested: []string{alpha, extra, "00101-beta"},
+			records: []models.Udm_SDM_SharedData{
+				{SharedDataId: "00101-beta"},
+				{SharedDataId: extra},
+				{SharedDataId: alpha},
+			},
+			wantCode: http.StatusOK,
+		},
+		{
+			name:      "HandlerMissingCommaSeparatedID",
+			query:     "shared-data-ids=" + alpha + "," + extra,
+			requested: []string{alpha, extra},
+			records: []models.Udm_SDM_SharedData{
+				{SharedDataId: alpha},
+			},
+			wantCode: http.StatusNotFound,
+		},
+		{
+			name:      "HandlerMissingRepeatedID",
+			query:     "shared-data-ids=" + alpha + "&shared-data-ids=" + extra,
+			requested: []string{alpha, extra},
+			records: []models.Udm_SDM_SharedData{
+				{SharedDataId: alpha},
+			},
+			wantCode: http.StatusNotFound,
+		},
 		{
 			name:      "ExactMatch",
 			requested: []string{alpha},
@@ -138,13 +198,29 @@ func TestGetSharedDataProcedure(t *testing.T) {
 			testApp.processor, err = processor.NewProcessor(testApp)
 			require.NoError(t, err)
 
-			recorder, c := newSDMTestContext(
-				t, http.MethodGet, "/shared-data", "",
-			)
+			var recorder *httptest.ResponseRecorder
 
-			testApp.processor.GetSharedDataProcedure(
-				c, tt.requested, "",
-			)
+			if tt.query != "" {
+				server := &Server{ServerUdm: testApp}
+				router := gin.New()
+				router.GET("/nudm-sdm/v2/shared-data", server.HandleGetSharedData)
+
+				recorder = httptest.NewRecorder()
+				request := httptest.NewRequest(
+					http.MethodGet,
+					"/nudm-sdm/v2/shared-data?"+tt.query,
+					nil,
+				)
+				router.ServeHTTP(recorder, request)
+			} else {
+				rec, c := newSDMTestContext(
+					t, http.MethodGet, "/shared-data", "",
+				)
+				recorder = rec
+				testApp.processor.GetSharedDataProcedure(
+					c, tt.requested, "",
+				)
+			}
 
 			require.Equal(t, tt.wantCode, recorder.Code,
 				recorder.Body.String())

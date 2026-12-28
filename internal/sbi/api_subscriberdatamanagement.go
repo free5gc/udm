@@ -272,7 +272,10 @@ func (s *Server) HandleGetSupi(c *gin.Context) {
 func (s *Server) HandleGetSharedData(c *gin.Context) {
 	logger.SdmLog.Infof("Handle GetSharedData")
 
-	sharedDataIds := c.QueryArray("shared-data-ids")
+	var sharedDataIds []string
+	for _, value := range c.QueryArray("shared-data-ids") {
+		sharedDataIds = append(sharedDataIds, strings.Split(value, ",")...)
+	}
 	supportedFeatures := c.QueryArray("supported-features")
 
 	supportedFeature := ""
