@@ -74,15 +74,16 @@ func (p *Processor) SendOnDeregistrationNotification(onDeregistrationNotificatio
 		Call3GppRegistrationDeregistrationNotification(context.Background(),
 			onDeregistrationNotificationUrl,
 			&call3GppRegistrationDeregistrationNotificationPostRequest)
-	if err != nil {
-		if apiErr, ok := err.(openapi.GenericOpenAPIError); ok {
-			// API error
-			if deregisterNoti_err, ok2 := apiErr.
-				Model().(UECM.Call3GppRegistrationDeregistrationNotificationError); ok2 {
-				return deregisterNoti_err.ProblemDetails
-			}
+	if err == nil {
+		return nil
+	}
+
+	if apiErr, ok := err.(openapi.GenericOpenAPIError); ok {
+		model, matched := apiErr.Model().(UECM.Call3GppRegistrationDeregistrationNotificationError)
+		if matched && model.ProblemDetails != nil {
+			return model.ProblemDetails
 		}
 	}
 
-	return nil
+	return openapi.ProblemDetailsSystemFailure("Failed to send deregistration notification to old AMF")
 }
