@@ -192,8 +192,9 @@ func (p *Processor) RegisterAmfNon3gppAccessProcedure(c *gin.Context,
 		return
 	}
 	var oldAmfNon3GppAccessRegContext *models.Udm_UECM_AmfNon3GppAccessRegistration
+	var ue *udm_context.UdmUeContext
 	if p.Context().UdmAmfNon3gppRegContextExists(ueID) {
-		ue, _ := p.Context().UdmUeFindBySupi(ueID)
+		ue, _ = p.Context().UdmUeFindBySupi(ueID)
 		oldAmfNon3GppAccessRegContext = ue.AmfNon3GppAccessRegistration
 	}
 
@@ -229,21 +230,26 @@ func (p *Processor) RegisterAmfNon3gppAccessProcedure(c *gin.Context,
 	// TS 23.502 4.2.2.2.2 14d: UDM initiate a Nudm_UECM_DeregistrationNotification to the old AMF
 	// corresponding to the same (e.g. 3GPP) access, if one exists
 	if oldAmfNon3GppAccessRegContext != nil {
-		deregistData := models.Udm_UECM_DeregistrationData{
-			DeregReason: models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION,
-			AccessType:  models.AccessType_NON_3_GPP_ACCESS,
-		}
-
-		go func() {
-			logger.UecmLog.Infof("Send DeregNotify to old AMF GUAMI=%v", oldAmfNon3GppAccessRegContext.Guami)
-			pd := p.SendOnDeregistrationNotification(
-				oldAmfNon3GppAccessRegContext.DeregCallbackUri,
-				deregistData,
-			) // Deregistration Notify Triggered
-			if pd != nil {
-				logger.UecmLog.Errorf("RegisterAmfNon3gppAccess: send DeregNotify fail %v", pd)
+		// Skip the notification when the same AMF (same GUAMI) registers again, since it could make
+		// that AMF remove the UE context it is still serving.
+		if oldAmfNon3GppAccessRegContext.Guami == nil ||
+			!ue.SameAsStoredGUAMINon3gpp(*oldAmfNon3GppAccessRegContext.Guami) {
+			deregistData := models.Udm_UECM_DeregistrationData{
+				DeregReason: models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION,
+				AccessType:  models.AccessType_NON_3_GPP_ACCESS,
 			}
-		}()
+
+			go func() {
+				logger.UecmLog.Infof("Send DeregNotify to old AMF GUAMI=%v", oldAmfNon3GppAccessRegContext.Guami)
+				pd := p.SendOnDeregistrationNotification(
+					oldAmfNon3GppAccessRegContext.DeregCallbackUri,
+					deregistData,
+				) // Deregistration Notify Triggered
+				if pd != nil {
+					logger.UecmLog.Errorf("RegisterAmfNon3gppAccess: send DeregNotify fail %v", pd)
+				}
+			}()
+		}
 
 		c.JSON(http.StatusOK, registerRequest)
 	} else {
