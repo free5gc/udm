@@ -186,35 +186,19 @@ func MappingSharedData(sharedDatafromUDR []models.Udm_SDM_SharedData) (mp map[st
 	return sharedSubsDataMap
 }
 
-func ObtainRequiredSharedData(Sharedids []string, response []models.Udm_SDM_SharedData) (
-	sharedDatas []models.Udm_SDM_SharedData,
-) {
+func ObtainRequiredSharedData(
+	sharedDataIds []string, response []models.Udm_SDM_SharedData,
+) []models.Udm_SDM_SharedData {
 	sharedSubsDataMap := MappingSharedData(response)
-	Allkeys := make([]string, len(sharedSubsDataMap))
-	MatchedKeys := make([]string, len(Sharedids))
-	counter := 0
-	for k := range sharedSubsDataMap {
-		Allkeys = append(Allkeys, k)
+	sharedDatas := make([]models.Udm_SDM_SharedData, 0, len(sharedDataIds))
+
+	for _, id := range sharedDataIds {
+		if data, ok := sharedSubsDataMap[id]; ok {
+			sharedDatas = append(sharedDatas, data)
+		}
 	}
 
-	for j := 0; j < len(Sharedids); j++ {
-		for i := 0; i < len(Allkeys); i++ {
-			if strings.Contains(Allkeys[i], Sharedids[j]) {
-				MatchedKeys[counter] = Allkeys[i]
-			}
-		}
-		counter += 1
-	}
-
-	shared_Data := make([]models.Udm_SDM_SharedData, len(MatchedKeys))
-	if len(MatchedKeys) != 1 {
-		for i := 0; i < len(MatchedKeys); i++ {
-			shared_Data[i] = sharedSubsDataMap[MatchedKeys[i]]
-		}
-	} else {
-		shared_Data[0] = sharedSubsDataMap[MatchedKeys[0]]
-	}
-	return shared_Data
+	return sharedDatas
 }
 
 // Returns the  SUPI from the SUPI list (SUPI list contains either a SUPI or a NAI)
