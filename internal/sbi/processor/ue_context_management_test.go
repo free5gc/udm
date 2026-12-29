@@ -16,6 +16,7 @@ import (
 	udm_context "github.com/free5gc/udm/internal/context"
 	"github.com/free5gc/udm/internal/sbi/consumer"
 	mockapp "github.com/free5gc/udm/pkg/mockapp"
+	"github.com/free5gc/util/metrics/sbi"
 )
 
 func TestUpdateAmfAccessPreservesPurgeIntent(t *testing.T) {
@@ -114,4 +115,66 @@ func newAmfUpdateTestProcessor(t *testing.T) (*Processor, *udm_context.UdmUeCont
 	p, err := NewProcessor(mockApp)
 	require.NoError(t, err)
 	return p, ue, guami
+}
+
+func TestRegistrationSmfRegistrationsProcedure(t *testing.T) {
+	tests := []struct {
+		name       string
+		cachedID   string
+		udrStatus  int
+		wantStatus int
+		wantID     string
+	}{
+		{"first registration", "", http.StatusCreated, http.StatusCreated, "5"},
+		{"another session", "6", http.StatusCreated, http.StatusCreated, "6"},
+		{"replacement", "5", http.StatusOK, http.StatusOK, "5"},
+		{"replacement after cache miss", "", http.StatusOK, http.StatusOK, "5"},
+		{"no content", "", http.StatusNoContent, http.StatusOK, "5"},
+		{"failed write", "", http.StatusForbidden, http.StatusForbidden, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, ue, _ := newAmfUpdateTestProcessor(t)
+			defer gock.Off()
+			openapi.InterceptInnerHttp2Client(t, false)
+			ue.PduSessionID = tt.cachedID
+			const body = `{"pduSessionId":5,"smfInstanceId":"12345678-1234-4123-8123-123456789abc"}`
+			var reg models.Udm_UECM_SmfRegistration
+			require.NoError(t, json.Unmarshal([]byte(body), &reg))
+			reply := gock.New(ue.UdrUri).
+				Put("/nudr-dr/v2/subscription-data/" + ue.Supi + "/context-data/smf-registrations/5").
+				Reply(tt.udrStatus)
+			switch tt.udrStatus {
+			case http.StatusCreated, http.StatusOK:
+				reply.JSON(&reg)
+			case http.StatusForbidden:
+				reply.JSON(models.ProblemDetails{Status: http.StatusForbidden, Cause: "USER_NOT_ALLOWED"})
+			}
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			p.RegistrationSmfRegistrationsProcedure(c, &reg, ue.Supi, "5")
+			c.Writer.WriteHeaderNow()
+			require.True(t, gock.IsDone())
+			require.Equal(t, tt.wantStatus, recorder.Code, recorder.Body.String())
+			if tt.wantStatus == http.StatusCreated {
+				want := p.Context().GetIPv4Uri() + "/nudm-uecm/v1/" + ue.Supi + "/registrations/smf-registrations/5"
+				require.Equal(t, want, recorder.Header().Get("Location"))
+			} else {
+				require.Empty(t, recorder.Header().Get("Location"))
+			}
+			switch tt.wantStatus {
+			case http.StatusCreated, http.StatusOK:
+				expected, err := json.Marshal(&reg)
+				require.NoError(t, err)
+				require.JSONEq(t, string(expected), recorder.Body.String())
+				_, markedAsError := c.Get(sbi.IN_PB_DETAILS_CTX_STR)
+				require.False(t, markedAsError)
+			case http.StatusForbidden:
+				require.Contains(t, recorder.Body.String(), "USER_NOT_ALLOWED")
+			}
+			require.Equal(t, tt.wantID, ue.PduSessionID)
+		})
+	}
 }

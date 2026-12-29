@@ -11,6 +11,7 @@ import (
 	Nudr_DataRepository "github.com/free5gc/openapi/udr/DR"
 	udm_context "github.com/free5gc/udm/internal/context"
 	"github.com/free5gc/udm/internal/logger"
+	"github.com/free5gc/udm/pkg/factory"
 	"github.com/free5gc/util/metrics/sbi"
 )
 
@@ -545,12 +546,6 @@ func (p *Processor) RegistrationSmfRegistrationsProcedure(
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	contextExisted := false
-	p.Context().CreateSmfRegContext(ueID, pduSessionID)
-	if !p.Context().UdmSmfRegContextNotExists(ueID) {
-		contextExisted = true
-	}
-
 	pduID64, err := strconv.ParseInt(pduSessionID, 10, 32)
 	if err != nil {
 		logger.UecmLog.Errorln(err.Error())
@@ -569,10 +564,17 @@ func (p *Processor) RegistrationSmfRegistrationsProcedure(
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
-	_, err = clientAPI.SMFRegistrationDocumentApi.CreateOrUpdateSmfRegistration(ctx, &createSmfContext3gppRequest)
+	rsp, err := clientAPI.SMFRegistrationDocumentApi.CreateOrUpdateSmfRegistration(
+		ctx, &createSmfContext3gppRequest)
 	if err != nil {
 		apiError, ok := err.(openapi.GenericOpenAPIError)
 		if ok {
+			// The generated UDR client returns HTTP 200 updates as GenericOpenAPIError.
+			if apiError.ErrorStatus == http.StatusOK {
+				p.Context().CreateSmfRegContext(ueID, pduSessionID)
+				c.Data(http.StatusOK, "application/json", apiError.RawBody)
+				return
+			}
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(apiError.ErrorStatus))
 			c.Data(apiError.ErrorStatus, "application/json", apiError.RawBody)
 			return
@@ -583,11 +585,15 @@ func (p *Processor) RegistrationSmfRegistrationsProcedure(
 		return
 	}
 
-	if contextExisted {
-		c.Status(http.StatusNoContent)
-	} else {
-		udmUe, _ := p.Context().UdmUeFindBySupi(ueID)
-		c.Header("Location", udmUe.GetLocationURI(udm_context.LocationUriSmfRegistration))
-		c.JSON(http.StatusCreated, smfRegistration)
+	p.Context().CreateSmfRegContext(ueID, pduSessionID)
+	// For a UDR 204, return the replacement from the PUT request (TS 29.503 section 5.3.2.2.4).
+	if rsp.Udm_UECM_SmfRegistration == nil {
+		c.JSON(http.StatusOK, smfRegistration)
+		return
 	}
+
+	location := p.Context().GetIPv4Uri() + factory.UdmUecmResUriPrefix +
+		"/" + ueID + "/registrations/smf-registrations/" + pduSessionID
+	c.Header("Location", location)
+	c.JSON(http.StatusCreated, rsp.Udm_UECM_SmfRegistration)
 }
