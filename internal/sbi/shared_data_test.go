@@ -206,7 +206,8 @@ func TestGetSharedDataProcedure(t *testing.T) {
 				router.GET("/nudm-sdm/v2/shared-data", server.HandleGetSharedData)
 
 				recorder = httptest.NewRecorder()
-				request := httptest.NewRequest(
+				request := httptest.NewRequestWithContext(
+					t.Context(),
 					http.MethodGet,
 					"/nudm-sdm/v2/shared-data?"+tt.query,
 					nil,
