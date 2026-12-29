@@ -79,7 +79,7 @@ type UdmUeContext struct {
 	TraceData                         *models.TraceData
 	SessionManagementSubsData         map[string]models.Udm_SDM_SessionManagementSubscriptionData
 	SubsDataSets                      *models.Udm_SDM_SubscriptionDataSets
-	SubscribeToNotifChange            map[string]*models.Udm_SDM_SdmSubscription
+	SubscribeToNotifChange            sync.Map // map[subscriptionID]*models.Udm_SDM_SdmSubscription
 	SubscribeToNotifSharedDataChange  *models.Udm_SDM_SdmSubscription
 	PduSessionID                      string
 	UdrUri                            string
@@ -92,7 +92,6 @@ type UdmUeContext struct {
 
 func (ue *UdmUeContext) Init() {
 	ue.UdmSubsToNotify = make(map[string]*models.Udr_DR_SubscriptionDataSubscriptions)
-	ue.SubscribeToNotifChange = make(map[string]*models.Udm_SDM_SdmSubscription)
 }
 
 type UdmNFContext struct {
@@ -250,9 +249,7 @@ func (udmUeContext *UdmUeContext) CreateSubscriptiontoNotifChange(
 	subscriptionID string,
 	body *models.Udm_SDM_SdmSubscription,
 ) {
-	if _, exist := udmUeContext.SubscribeToNotifChange[subscriptionID]; !exist {
-		udmUeContext.SubscribeToNotifChange[subscriptionID] = body
-	}
+	udmUeContext.SubscribeToNotifChange.LoadOrStore(subscriptionID, body)
 }
 
 // TODO: this function has wrong UE pool key with subscriptionID
