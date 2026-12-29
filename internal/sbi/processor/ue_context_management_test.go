@@ -119,17 +119,18 @@ func newAmfUpdateTestProcessor(t *testing.T) (*Processor, *udm_context.UdmUeCont
 
 func TestRegistrationSmfRegistrationsProcedure(t *testing.T) {
 	tests := []struct {
-		name      string
-		cachedID  string
-		udrStatus int
-		wantID    string
+		name       string
+		cachedID   string
+		udrStatus  int
+		wantStatus int
+		wantID     string
 	}{
-		{"first registration", "", http.StatusCreated, "5"},
-		{"another session", "6", http.StatusCreated, "6"},
-		{"replacement", "5", http.StatusOK, "5"},
-		{"replacement after cache miss", "", http.StatusOK, "5"},
-		{"no content", "", http.StatusNoContent, "5"},
-		{"failed write", "", http.StatusForbidden, ""},
+		{"first registration", "", http.StatusCreated, http.StatusCreated, "5"},
+		{"another session", "6", http.StatusCreated, http.StatusCreated, "6"},
+		{"replacement", "5", http.StatusOK, http.StatusOK, "5"},
+		{"replacement after cache miss", "", http.StatusOK, http.StatusOK, "5"},
+		{"no content", "", http.StatusNoContent, http.StatusOK, "5"},
+		{"failed write", "", http.StatusForbidden, http.StatusForbidden, ""},
 	}
 
 	for _, tt := range tests {
@@ -156,22 +157,20 @@ func TestRegistrationSmfRegistrationsProcedure(t *testing.T) {
 			p.RegistrationSmfRegistrationsProcedure(c, &reg, ue.Supi, "5")
 			c.Writer.WriteHeaderNow()
 			require.True(t, gock.IsDone())
-			require.Equal(t, tt.udrStatus, recorder.Code, recorder.Body.String())
-			if tt.udrStatus == http.StatusCreated {
+			require.Equal(t, tt.wantStatus, recorder.Code, recorder.Body.String())
+			if tt.wantStatus == http.StatusCreated {
 				want := p.Context().GetIPv4Uri() + "/nudm-uecm/v1/" + ue.Supi + "/registrations/smf-registrations/5"
 				require.Equal(t, want, recorder.Header().Get("Location"))
 			} else {
 				require.Empty(t, recorder.Header().Get("Location"))
 			}
-			switch tt.udrStatus {
+			switch tt.wantStatus {
 			case http.StatusCreated, http.StatusOK:
 				expected, err := json.Marshal(&reg)
 				require.NoError(t, err)
 				require.JSONEq(t, string(expected), recorder.Body.String())
 				_, markedAsError := c.Get(sbi.IN_PB_DETAILS_CTX_STR)
 				require.False(t, markedAsError)
-			case http.StatusNoContent:
-				require.Empty(t, recorder.Body.String())
 			case http.StatusForbidden:
 				require.Contains(t, recorder.Body.String(), "USER_NOT_ALLOWED")
 			}

@@ -586,9 +586,9 @@ func (p *Processor) RegistrationSmfRegistrationsProcedure(
 	}
 
 	p.Context().CreateSmfRegContext(ueID, pduSessionID)
-	// Only the UDR 201 response carries a registration. A 204 has no body.
+	// For a UDR 204, return the replacement from the PUT request (TS 29.503 section 5.3.2.2.4).
 	if rsp.Udm_UECM_SmfRegistration == nil {
-		c.Status(http.StatusNoContent)
+		c.JSON(http.StatusOK, smfRegistration)
 		return
 	}
 
