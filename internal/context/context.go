@@ -84,7 +84,7 @@ type UdmUeContext struct {
 	PduSessionID                      string
 	UdrUri                            string
 	UdmSubsToNotify                   map[string]*models.Udr_DR_SubscriptionDataSubscriptions
-	EeSubscriptions                   map[string]*models.Udm_EvtExpos_EeSubscription // subscriptionID as key
+	EeSubscriptions                   sync.Map // map[subscriptionID]*models.Udm_EvtExpos_EeSubscription
 	amSubsDataLock                    sync.Mutex
 	smfSelSubsDataLock                sync.Mutex
 	SmSubsDataLock                    sync.RWMutex
@@ -92,7 +92,6 @@ type UdmUeContext struct {
 
 func (ue *UdmUeContext) Init() {
 	ue.UdmSubsToNotify = make(map[string]*models.Udr_DR_SubscriptionDataSubscriptions)
-	ue.EeSubscriptions = make(map[string]*models.Udm_EvtExpos_EeSubscription)
 	ue.SubscribeToNotifChange = make(map[string]*models.Udm_SDM_SdmSubscription)
 }
 

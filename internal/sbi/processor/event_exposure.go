@@ -37,7 +37,7 @@ func (p *Processor) CreateEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 				return
 			}
 			subscriptionID := strconv.Itoa(int(id))
-			ue.EeSubscriptions[subscriptionID] = &eesubscription
+			ue.EeSubscriptions.Store(subscriptionID, &eesubscription)
 			createdEeSubscription := &models.Udm_EvtExpos_CreatedEeSubscription{
 				EeSubscription: &eesubscription,
 			}
@@ -70,7 +70,7 @@ func (p *Processor) CreateEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
 			if ue.ExternalGroupID == ueIdentity {
-				ue.EeSubscriptions[subscriptionID] = &eesubscription
+				ue.EeSubscriptions.Store(subscriptionID, &eesubscription)
 			}
 			return true
 		})
@@ -93,7 +93,7 @@ func (p *Processor) CreateEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 		}
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
-			ue.EeSubscriptions[subscriptionID] = &eesubscription
+			ue.EeSubscriptions.Store(subscriptionID, &eesubscription)
 			return true
 		})
 		c.JSON(http.StatusCreated, createdEeSubscription)
@@ -122,20 +122,20 @@ func (p *Processor) DeleteEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 		fallthrough
 	case strings.HasPrefix(ueIdentity, "extid-"):
 		if ue, ok := udmSelf.UdmUeFindByGpsi(ueIdentity); ok {
-			delete(ue.EeSubscriptions, subscriptionID)
+			ue.EeSubscriptions.Delete(subscriptionID)
 		}
 	case strings.HasPrefix(ueIdentity, "extgroupid-"):
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
 			if ue.ExternalGroupID == ueIdentity {
-				delete(ue.EeSubscriptions, subscriptionID)
+				ue.EeSubscriptions.Delete(subscriptionID)
 			}
 			return true
 		})
 	case ueIdentity == "anyUE":
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
-			delete(ue.EeSubscriptions, subscriptionID)
+			ue.EeSubscriptions.Delete(subscriptionID)
 			return true
 		})
 	}
@@ -160,7 +160,7 @@ func (p *Processor) UpdateEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 		fallthrough
 	case strings.HasPrefix(ueIdentity, "extid-"):
 		if ue, ok := udmSelf.UdmUeFindByGpsi(ueIdentity); ok {
-			if _, ok := ue.EeSubscriptions[subscriptionID]; ok {
+			if _, ok := ue.EeSubscriptions.Load(subscriptionID); ok {
 				for _, patchItem := range patchList {
 					logger.EeLog.Debugf("patch item: %+v", patchItem)
 					// TODO: patch the Eesubscription
@@ -186,7 +186,7 @@ func (p *Processor) UpdateEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
 			if ue.ExternalGroupID == ueIdentity {
-				if _, ok := ue.EeSubscriptions[subscriptionID]; ok {
+				if _, ok := ue.EeSubscriptions.Load(subscriptionID); ok {
 					for _, patchItem := range patchList {
 						logger.EeLog.Debugf("patch item: %+v", patchItem)
 						// TODO: patch the Eesubscription
@@ -199,7 +199,7 @@ func (p *Processor) UpdateEeSubscriptionProcedure(c *gin.Context, ueIdentity str
 	case ueIdentity == "anyUE":
 		udmSelf.UdmUePool.Range(func(key, value interface{}) bool {
 			ue := value.(*udm_context.UdmUeContext)
-			if _, ok := ue.EeSubscriptions[subscriptionID]; ok {
+			if _, ok := ue.EeSubscriptions.Load(subscriptionID); ok {
 				for _, patchItem := range patchList {
 					logger.EeLog.Debugf("patch item: %+v", patchItem)
 					// TODO: patch the Eesubscription
